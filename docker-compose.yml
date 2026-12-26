@@ -4,6 +4,11 @@ services:
     env_file: ./app/.env
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskuser -d taskdb"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
     networks:
       - appnet
 
@@ -11,7 +16,8 @@ services:
     build: ./app
     env_file: ./app/.env
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     networks:
       - appnet
 
