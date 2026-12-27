@@ -82,6 +82,7 @@ resource "aws_security_group" "ec2" {
 }
 
 # Application Load Balancer (Tier 1 - replaces Nginx)
+#trivy:ignore:AVD-AWS-0053 Intentional: public-facing ALB for web app entry point
 resource "aws_lb" "app" {
   name                       = "${var.project_name}-${var.environment}-alb"
   internal                   = false
@@ -110,6 +111,7 @@ resource "aws_lb_target_group" "app" {
   }
 }
 
+#trivy:ignore:AVD-AWS-0054 Intentional: HTTP-only for student lab without custom domain/ACM cert
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.app.arn
   port              = 80
