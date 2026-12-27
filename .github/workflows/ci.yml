@@ -36,7 +36,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Run Trivy IaC scan
+      - name: Print Trivy IaC findings
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: config
+          scan-ref: terraform/
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+      - name: Run Trivy IaC scan (SARIF)
         uses: aquasecurity/trivy-action@master
         with:
           scan-type: config
