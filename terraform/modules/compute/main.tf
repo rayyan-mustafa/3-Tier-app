@@ -67,10 +67,28 @@ resource "aws_security_group" "ec2" {
     security_groups = [aws_security_group.alb.id]
   }
 
+  #trivy:ignore:AVD-AWS-0104 Intentional: EC2 needs outbound HTTPS (443) for ECR, SSM, and OS security updates
   egress {
-    description = "Forward to targets in VPC"
-    from_port   = 8000
-    to_port     = 8000
+    description = "HTTPS outbound for ECR, SSM, and yum updates"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  #trivy:ignore:AVD-AWS-0104 Intentional: EC2 needs outbound HTTP (80) for OS package mirrors
+  egress {
+    description = "HTTP outbound for OS package mirrors"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "Postgres to RDS in VPC"
+    from_port   = 5432
+    to_port     = 5432
     protocol    = "tcp"
     cidr_blocks = ["10.0.0.0/16"]
   }
@@ -104,7 +122,7 @@ resource "aws_lb_target_group" "app" {
   vpc_id   = var.vpc_id
 
   health_check {
-    path                = "/"
+    path                = "/health"
     healthy_threshold   = 2
     unhealthy_threshold = 3
     interval            = 30

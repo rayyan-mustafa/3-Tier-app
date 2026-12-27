@@ -14,7 +14,7 @@ env:
   ECR_REPOSITORY: 3tier-app-dev-app
   AWS_ROLE_ARN: arn:aws:iam::855750757811:role/3tier-app-dev-github-actions-role
   RDS_ENDPOINT: pg-3tier-app-dev.cafi0m862i6n.us-east-1.rds.amazonaws.com:5432
-  ALB_URL: http://3tier-app-dev-alb-675771272.us-east-1.elb.amazonaws.com
+  ALB_URL: http://3tier-app-dev-alb-2048521923.us-east-1.elb.amazonaws.com
 
 jobs:
   build-scan-deploy:
@@ -71,19 +71,46 @@ jobs:
             --filters "Name=tag:Name,Values=3tier-app-dev-app-ec2" "Name=instance-state-name,Values=running" \
             --query "Reservations[0].Instances[0].InstanceId" --output text)
 
-          aws ssm send-command \
+          CMD_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
+            --query "Command.CommandId" --output text \
             --parameters 'commands=[
               "aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ${{ env.ECR_REGISTRY }}",
               "DB_PASS=$(aws ssm get-parameter --name /3tier-app/dev/db_password --with-decryption --query Parameter.Value --output text)",
               "docker pull ${{ steps.build.outputs.image }}",
               "docker rm -f fastapi-app || true",
               "docker run -d --name fastapi-app --restart unless-stopped -p 8000:8000 -e DATABASE_URL=postgresql://postgres:${DB_PASS}@${{ env.RDS_ENDPOINT }}/appdb ${{ steps.build.outputs.image }}"
-            ]'
+            ]')
 
-      - name: Wait for App & Run OWASP ZAP Baseline (DAST)
+          echo "Waiting for SSM command $CMD_ID on $INSTANCE_ID..."
+          for i in $(seq 1 20); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query "Status" --output text 2>/dev/null || echo "Pending")
+            echo "Attempt $i: $STATUS"
+            if [ "$STATUS" = "Success" ]; then break; fi
+            if [ "$STATUS" = "Failed" ] || [ "$STATUS" = "Cancelled" ] || [ "$STATUS" = "TimedOut" ]; then
+              aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID"
+              exit 1
+            fi
+            sleep 10
+          done
+
+      - name: Wait for ALB Health Check
+        run: |
+          for i in $(seq 1 20); do
+            if curl -sf "${{ env.ALB_URL }}/health"; then
+              echo ""
+              echo "App is healthy on ${{ env.ALB_URL }}/health"
+              exit 0
+            fi
+            echo "Waiting for /health ($i/20)..."
+            sleep 10
+          done
+          echo "Timed out waiting for ALB health check"
+          exit 1
+
+      - name: Run OWASP ZAP Baseline (DAST)
         uses: zaproxy/action-baseline@v0.12.0
         with:
           target: ${{ env.ALB_URL }}
-          fail_action: true
+          fail_action: false

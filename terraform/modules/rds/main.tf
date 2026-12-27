@@ -1,8 +1,7 @@
 # Generate a strong random password so no secret is ever committed to Git
 resource "random_password" "db_password" {
-  length           = 20
-  special          = true
-  override_special = "!#$%&*()-_=+[]{}<>:?"
+  length  = 20
+  special = false
 }
 
 # Store the DB password securely in AWS SSM Parameter Store
