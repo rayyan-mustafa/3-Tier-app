@@ -114,4 +114,5 @@ jobs:
         uses: zaproxy/action-baseline@v0.12.0
         with:
           target: ${{ env.ALB_URL }}
+          allow_issue_writing: false
           fail_action: false
