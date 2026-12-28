@@ -14,7 +14,7 @@ env:
   ECR_REPOSITORY: 3tier-app-dev-app
   AWS_ROLE_ARN: arn:aws:iam::855750757811:role/3tier-app-dev-github-actions-role
   RDS_ENDPOINT: pg-3tier-app-dev.cafi0m862i6n.us-east-1.rds.amazonaws.com:5432
-  ALB_URL: http://3tier-app-dev-alb-2048521923.us-east-1.elb.amazonaws.com
+  ALB_URL: http://3tier-app-dev-alb-1503254009.us-east-1.elb.amazonaws.com
 
 jobs:
   build-scan-deploy:
