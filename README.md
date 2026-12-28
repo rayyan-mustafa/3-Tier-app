@@ -1,17 +1,6 @@
-# 3-Tier Secure Web Application on Hardened Azure VPS
+# 3-Tier Secure App on AWS (Terraform + DevSecOps CI/CD)
 
-![CI Pipeline](https://github.com/rayyan-mustafa/3-Tier-app/actions/workflows/ci.yml/badge.svg)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![Nginx](https://img.shields.io/badge/Nginx-Reverse%20Proxy-009639?logo=nginx&logoColor=white)
-![TLS](https://img.shields.io/badge/TLS-Let's%20Encrypt-003A70?logo=letsencrypt&logoColor=white)
-
-A production-style **3-tier web application** (Nginx + FastAPI + PostgreSQL) deployed on a hardened **Ubuntu 24.04 Azure VM** with automated **CI/CD**, **Trivy container vulnerability scanning**, and **Let's Encrypt HTTPS**.
-
-**Live Endpoints:**
-- Health Check: `https://rayyan-3tier.duckdns.org/health`
-- Interactive API Docs: `https://rayyan-3tier.duckdns.org/docs`
+Automated AWS rebuild of a 3-tier **FastAPI + PostgreSQL** task manager app using **Terraform** modular Infrastructure-as-Code, **GitHub Actions OIDC** (zero long-lived AWS keys), **CloudWatch alarms**, and a full **DevSecOps** security pipeline.
 
 ---
 
@@ -19,54 +8,107 @@ A production-style **3-tier web application** (Nginx + FastAPI + PostgreSQL) dep
 
 ```mermaid
 flowchart LR
-    Client["Client (HTTPS :443)"] --> NSG["Azure NSG + UFW Firewall"]
-    NSG --> Nginx["Tier 1: Nginx (TLS Termination & Reverse Proxy)"]
-    Nginx -->|"appnet (internal)"| FastAPI["Tier 2: FastAPI + Uvicorn (:8000)"]
-    FastAPI -->|"appnet (internal)"| Postgres["Tier 3: PostgreSQL 16 (:5432)"]
-    Postgres --> Volume[("pgdata Volume")]
+    User([Internet User]) -->|HTTP :80| ALB[Application Load Balancer\nPublic Subnets - 2 AZs]
+    ALB -->|HTTP :8000| EC2[EC2 t3.micro\nFastAPI Docker Container\nNon-root appuser]
+    EC2 -->|TCP :5432| RDS[(RDS Postgres 16\nPrivate Subnets - 2 AZs\nEncrypted, No Public IP)]
+    EC2 -.->|IAM Role / IMDSv2| ECR[Amazon ECR\nImmutable + Scan on Push]
+    EC2 -.->|SecureString| SSM[SSM Parameter Store\nDB Password]
+    GHA[GitHub Actions\nOIDC Role] -->|Push & Sign| ECR
+    GHA -->|SSM Run Command| EC2
+    ALB & EC2 & RDS --> CW[CloudWatch Alarms\nCPU / 5xx / DB Conns]
+```
+
+### AWS Resource Mapping (from Project 1 Docker Compose)
+| Tier | Project 1 (Hardened VPS) | Project 2 (AWS + Terraform) |
+| :--- | :--- | :--- |
+| **Tier 1 — Entry / Proxy** | Nginx container | Application Load Balancer (ALB) |
+| **Tier 2 — App Server** | FastAPI container | EC2 (`t3.micro`) running FastAPI from ECR |
+| **Tier 3 — Database** | Postgres container | RDS Postgres 16 (`db.t3.micro`) in private subnets |
+
+---
+
+## Repository Structure
+
+```text
+.
+├── .github/workflows/
+│   ├── ci.yml                 # Gitleaks, Semgrep, Trivy IaC (SARIF), Pytest, Trivy Deps
+│   └── cd.yml                 # OIDC, ECR push, Trivy Image, CycloneDX SBOM, Cosign, SSM deploy, ZAP
+├── app/                       # FastAPI app, SQLAlchemy models, pytest suite, hardened Dockerfile
+├── docs/
+│   ├── well-architected-review.md   # AWS Well-Architected Security Pillar review
+│   └── ssdf-mapping.md              # NIST SSDF SP 800-218 control mapping
+└── terraform/
+    ├── bootstrap/             # Remote state S3 (KMS + versioning) + DynamoDB lock table
+    ├── envs/dev/              # Root environment wiring all modules together
+    └── modules/
+        ├── vpc/               # VPC (10.0.0.0/16), 2 public + 2 private subnets, IGW, route tables
+        ├── compute/           # ECR, ALB, EC2 (IMDSv2, encrypted disk), IAM Instance Profile
+        ├── rds/               # Private RDS Postgres 16 + random password in SSM Parameter Store
+        ├── monitoring/        # CloudWatch Alarms (CPU, ALB 5xx, RDS connections)
+        └── github_oidc/       # GitHub Actions OIDC provider + least-privilege IAM role
 ```
 
 ---
 
-## Security & Hardening Highlights
+## DevSecOps Gates
 
-- **Network Isolation:** Only ports `22` (SSH), `80` (HTTP→HTTPS redirect), and `443` (HTTPS) are exposed via **Azure NSG** and **UFW**. FastAPI (`8000`) and PostgreSQL (`5432`) are isolated inside the private `appnet` Docker network.
-- **Host Hardening:** Key-only SSH authentication, `fail2ban` brute-force protection, and `unattended-upgrades` for automatic security patches.
-- **Container Security:** Multi-stage `Dockerfile` (`python:3.12-slim`) for minimal attack surface, plus **Trivy** scanning in CI that blocks `HIGH` and `CRITICAL` CVEs.
-- **Secrets Management:** `.env` files are excluded via `.gitignore`; deployment credentials are stored in **GitHub Secrets**.
-- **TLS / HTTPS:** Automated Let's Encrypt certificates via Certbot with HTTP-to-HTTPS (`301`) redirection.
+Every Pull Request and push runs automated security checks that **fail on High/Critical findings**:
+- **Secrets:** `gitleaks`
+- **SAST:** `Semgrep` (caught and fixed container running as `root`)
+- **IaC Scan:** `Trivy config` on `terraform/` with **SARIF** uploaded to the GitHub Security tab
+- **Dependencies & Image:** `Trivy fs` & `Trivy image`
+- **Unit Tests:** `pytest`
+- **SBOM:** `CycloneDX` JSON generated and uploaded as a workflow artifact (`cyclonedx-sbom`)
+- **Image Signing:** `Sigstore Cosign` keyless signing
+- **DAST:** `OWASP ZAP` baseline scan against the live ALB
 
----
-
-## CI/CD Pipeline
-
-| Workflow | Trigger | Actions |
-| :--- | :--- | :--- |
-| **CI** ([ci.yml](.github/workflows/ci.yml)) | Push / PR to `main` | Runs `pytest` → Builds Docker image → Scans with **Trivy** → Pushes to **GHCR** |
-| **CD** ([cd.yml](.github/workflows/cd.yml)) | After CI succeeds on `main` | SSHs into Azure VM → Pulls latest `main` → Rebuilds & restarts containers |
-
----
-
-## Quick Start (Local)
-
+### Verify Signed Container Image (`cosign verify`)
 ```bash
-git clone https://github.com/rayyan-mustafa/3-Tier-app.git
-cd 3-Tier-app
-cp app/.env.example app/.env
-docker compose up --build -d
+cosign verify \
+  --certificate-identity-regexp="https://github.com/rayyan-mustafa/3-Tier-app/.github/workflows/cd.yml@refs/heads/main" \
+  --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+  855750757811.dkr.ecr.us-east-1.amazonaws.com/3tier-app-dev-app:<IMAGE_TAG>
 ```
-
-Test locally:
-- `http://localhost/health`
-- `http://localhost/docs`
 
 ---
 
-## API Endpoints
+## Monthly Cost Estimate
 
-| Method | Endpoint | Description |
+| Service | Configuration | Est. Monthly Cost (if left running 24/7) |
 | :--- | :--- | :--- |
-| `GET` | `/health` | Database connectivity & service health check |
-| `POST` | `/tasks` | Create a new task (`{"title": "..."}`) |
-| `GET` | `/tasks` | List all tasks |
-| `GET` | `/tasks/{id}` | Retrieve a task by ID |
+| **EC2** | `t3.micro` (750 hrs/mo Free Tier) | \$0.00 (Free Tier) / ~\$7.50 after |
+| **RDS Postgres** | `db.t3.micro`, 20 GB gp2 (Free Tier) | \$0.00 (Free Tier) / ~\$13.00 after |
+| **Application Load Balancer** | 1 ALB, minimal LCU | ~\$16.00 (~\$0.022/hr) |
+| **ECR / S3 / DynamoDB / SSM** | < 1 GB storage, pay-per-request | ~\$0.00–\$1.00 |
+| **KMS** | 1 customer-managed key | \$1.00 |
+| **Total** | **Student Budget Strategy** | **~\$0.05/session** (destroy after each session) |
+
+> **Cost Guardrail:** An AWS Budgets alert is configured before provisioning resources, and `terraform destroy` is run after every work session.
+
+---
+
+## Quick Start & Teardown
+
+### Deploy Infrastructure
+```powershell
+cd terraform/bootstrap
+terraform init
+terraform apply
+
+cd ../envs/dev
+terraform init
+terraform apply
+```
+
+### Tear Down (Avoid Billing)
+```powershell
+cd terraform/envs/dev
+terraform destroy
+```
+
+---
+
+## Documentation & Compliance
+- [AWS Well-Architected Security Pillar Review](docs/well-architected-review.md)
+- [NIST SSDF SP 800-218 Control Mapping](docs/ssdf-mapping.md)

@@ -1,24 +1,116 @@
-name: CD Pipeline
+name: Build, Sign & Deploy to AWS
 
 on:
-  workflow_run:
-    workflows: ["CI Pipeline"]
-    types:
-      - completed
+  push:
     branches: [main]
 
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REGISTRY: 855750757811.dkr.ecr.us-east-1.amazonaws.com
+  ECR_REPOSITORY: 3tier-app-dev-app
+  AWS_ROLE_ARN: arn:aws:iam::855750757811:role/3tier-app-dev-github-actions-role
+  RDS_ENDPOINT: pg-3tier-app-dev.cafi0m862i6n.us-east-1.rds.amazonaws.com:5432
+  ALB_URL: http://3tier-app-dev-alb-1503254009.us-east-1.elb.amazonaws.com
+
 jobs:
-  deploy:
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+  build-scan-deploy:
+    name: Build, Sign, Deploy & DAST
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy to Azure VM via SSH
-        uses: appleboy/ssh-action@v1.0.3
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          host: ${{ secrets.VM_HOST }}
-          username: ${{ secrets.VM_USER }}
-          key: ${{ secrets.VM_SSH_KEY }}
-          script: |
-            cd ~/3-Tier-app
-            git pull origin main
-            docker compose up --build -d
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build & Push Docker Image
+        id: build
+        run: |
+          IMAGE_TAG=${{ github.sha }}
+          FULL_IMAGE="${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${IMAGE_TAG}"
+          docker build -t "$FULL_IMAGE" ./app
+          docker push "$FULL_IMAGE"
+          echo "image=$FULL_IMAGE" >> $GITHUB_OUTPUT
+
+      - name: Trivy Image Scan (Fail on High/Critical)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ steps.build.outputs.image }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Generate CycloneDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ steps.build.outputs.image }}
+          format: cyclonedx-json
+          output-file: sbom.cyclonedx.json
+
+      - name: Upload SBOM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cyclonedx-sbom
+          path: sbom.cyclonedx.json
+
+      - name: Sign Image with Cosign (Keyless)
+        uses: sigstore/cosign-installer@v3
+      - run: cosign sign --yes ${{ steps.build.outputs.image }}
+
+      - name: Deploy to EC2 via AWS SSM
+        run: |
+          INSTANCE_ID=$(aws ec2 describe-instances \
+            --filters "Name=tag:Name,Values=3tier-app-dev-app-ec2" "Name=instance-state-name,Values=running" \
+            --query "Reservations[0].Instances[0].InstanceId" --output text)
+
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --query "Command.CommandId" --output text \
+            --parameters 'commands=[
+              "aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ${{ env.ECR_REGISTRY }}",
+              "DB_PASS=$(aws ssm get-parameter --name /3tier-app/dev/db_password --with-decryption --query Parameter.Value --output text)",
+              "docker pull ${{ steps.build.outputs.image }}",
+              "docker rm -f fastapi-app || true",
+              "docker run -d --name fastapi-app --restart unless-stopped -p 8000:8000 -e DATABASE_URL=postgresql://postgres:${DB_PASS}@${{ env.RDS_ENDPOINT }}/appdb ${{ steps.build.outputs.image }}"
+            ]')
+
+          echo "Waiting for SSM command $CMD_ID on $INSTANCE_ID..."
+          for i in $(seq 1 20); do
+            STATUS=$(aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" --query "Status" --output text 2>/dev/null || echo "Pending")
+            echo "Attempt $i: $STATUS"
+            if [ "$STATUS" = "Success" ]; then break; fi
+            if [ "$STATUS" = "Failed" ] || [ "$STATUS" = "Cancelled" ] || [ "$STATUS" = "TimedOut" ]; then
+              aws ssm get-command-invocation --command-id "$CMD_ID" --instance-id "$INSTANCE_ID"
+              exit 1
+            fi
+            sleep 10
+          done
+
+      - name: Wait for ALB Health Check
+        run: |
+          for i in $(seq 1 20); do
+            if curl -sf "${{ env.ALB_URL }}/health"; then
+              echo ""
+              echo "App is healthy on ${{ env.ALB_URL }}/health"
+              exit 0
+            fi
+            echo "Waiting for /health ($i/20)..."
+            sleep 10
+          done
+          echo "Timed out waiting for ALB health check"
+          exit 1
+
+      - name: Run OWASP ZAP Baseline (DAST)
+        uses: zaproxy/action-baseline@v0.12.0
+        with:
+          target: ${{ env.ALB_URL }}
+          fail_action: false

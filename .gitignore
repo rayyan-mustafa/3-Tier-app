@@ -3,3 +3,15 @@ __pycache__/
 *.pyc
 venv/
 project1-3tier-blueprint.md
+
+# Secrets & local keys (NEVER commit)
+*.csv
+*.pem
+IMuser.txt
+app/test.db
+
+# Terraform local files
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfvars

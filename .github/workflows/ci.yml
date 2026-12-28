@@ -1,4 +1,4 @@
-name: CI Pipeline
+name: DevSecOps CI
 
 on:
   push:
@@ -8,46 +8,75 @@ on:
 
 permissions:
   contents: read
-  packages: write
+  security-events: write
 
 jobs:
-  build-test-scan:
+  secret-scan:
+    name: Gitleaks Secret Scan
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
         with:
-          python-version: "3.12"
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install dependencies
-        run: pip install -r app/requirements.txt
+  sast-semgrep:
+    name: Semgrep SAST
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+      - run: semgrep scan --config auto --error --severity ERROR app/
 
-      - name: Run pytest
-        working-directory: app
-        run: pytest
-
-      - name: Log in to GitHub Container Registry (GHCR)
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build Docker image
-        run: docker build -t ghcr.io/${{ github.repository_owner }}/3-tier-app:latest ./app
-
-      - name: Scan image with Trivy
+  iac-trivy:
+    name: Trivy IaC Scan (SARIF)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Print Trivy IaC findings
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: ghcr.io/${{ github.repository_owner }}/3-tier-app:latest
+          scan-type: config
+          scan-ref: terraform/
           format: table
-          exit-code: "1"
           severity: HIGH,CRITICAL
-          ignore-unfixed: true
+          exit-code: "0"
+      - name: Run Trivy IaC scan (SARIF)
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: config
+          scan-ref: terraform/
+          format: sarif
+          output: trivy-iac.sarif
+          severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
+          exit-code: "1"
+      - name: Upload SARIF to GitHub Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-iac.sarif
 
-      - name: Push image to GHCR
-        if: github.event_name == 'push'
-        run: docker push ghcr.io/${{ github.repository_owner }}/3-tier-app:latest
+  test-and-deps:
+    name: Pytest & Trivy Dependency Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies & run tests
+        working-directory: app
+        run: |
+          pip install -r requirements.txt pytest httpx
+          pytest
+      - name: Trivy dependency scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: app/
+          severity: HIGH,CRITICAL
+          exit-code: "1"
