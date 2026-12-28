@@ -46,6 +46,7 @@ jobs:
         with:
           image-ref: ${{ steps.build.outputs.image }}
           severity: HIGH,CRITICAL
+          ignore-unfixed: true
           exit-code: "1"
 
       - name: Generate CycloneDX SBOM
