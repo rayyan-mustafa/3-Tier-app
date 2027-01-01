@@ -58,8 +58,8 @@ flowchart LR
   - **SAST:** `Semgrep` (`ERROR` severity on `app/`, caught and fixed container running as `root`)
   - **IaC Scan:** `Trivy config` on `terraform/` (`HIGH`/`CRITICAL`, `exit-code: 1`) with **SARIF** uploaded to the GitHub Security tab
   - **Unit Tests & Dependencies:** `pytest` and `Trivy fs` on `app/` (`HIGH`/`CRITICAL`, `exit-code: 1`)
-- **CD (`cd.yml`, runs only on pushes to `main`; does not wait for `ci.yml`):**
-  - **Image Build & Scan:** Builds and pushes the image to ECR, then runs `Trivy image` (`HIGH`/`CRITICAL`, `ignore-unfixed: true`, `exit-code: 1`) to stop deployment on fixable findings
+- **CD (`cd.yml`, runs on `main` only after `DevSecOps CI` succeeds):**
+  - **Image Build & Scan:** Builds the Docker image and runs `Trivy image` (`HIGH`/`CRITICAL`, `ignore-unfixed: true`, `exit-code: 1`) **before** pushing to ECR
   - **SBOM:** `CycloneDX` JSON generated and uploaded as a workflow artifact (`cyclonedx-sbom`)
   - **Image Signing:** `Sigstore Cosign` keyless signing
   - **Deploy:** Deploys to EC2 via AWS SSM and waits for the ALB `/health` check

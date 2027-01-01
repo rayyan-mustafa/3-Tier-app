@@ -1,7 +1,9 @@
 name: Build, Sign & Deploy to AWS
 
 on:
-  push:
+  workflow_run:
+    workflows: ["DevSecOps CI"]
+    types: [completed]
     branches: [main]
 
 permissions:
@@ -19,9 +21,12 @@ env:
 jobs:
   build-scan-deploy:
     name: Build, Sign, Deploy & DAST
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Configure AWS Credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
@@ -32,13 +37,12 @@ jobs:
       - name: Login to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
 
-      - name: Build & Push Docker Image
+      - name: Build Docker Image
         id: build
         run: |
-          IMAGE_TAG=${{ github.sha }}
+          IMAGE_TAG=${{ github.event.workflow_run.head_sha }}
           FULL_IMAGE="${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${IMAGE_TAG}"
           docker build -t "$FULL_IMAGE" ./app
-          docker push "$FULL_IMAGE"
           echo "image=$FULL_IMAGE" >> $GITHUB_OUTPUT
 
       - name: Trivy Image Scan (Fail on High/Critical)
@@ -48,6 +52,9 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+
+      - name: Push Docker Image to ECR
+        run: docker push "${{ steps.build.outputs.image }}"
 
       - name: Generate CycloneDX SBOM
         uses: anchore/sbom-action@v0
