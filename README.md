@@ -53,20 +53,22 @@ flowchart LR
 
 ## DevSecOps Gates
 
-Every Pull Request and push runs automated security checks that **fail on High/Critical findings**:
-- **Secrets:** `gitleaks`
-- **SAST:** `Semgrep` (caught and fixed container running as `root`)
-- **IaC Scan:** `Trivy config` on `terraform/` with **SARIF** uploaded to the GitHub Security tab
-- **Dependencies & Image:** `Trivy fs` & `Trivy image`
-- **Unit Tests:** `pytest`
-- **SBOM:** `CycloneDX` JSON generated and uploaded as a workflow artifact (`cyclonedx-sbom`)
-- **Image Signing:** `Sigstore Cosign` keyless signing
-- **DAST:** `OWASP ZAP` baseline scan against the live ALB
+- **CI (`ci.yml`, runs on pushes and pull requests to `main`):**
+  - **Secrets:** `Gitleaks`
+  - **SAST:** `Semgrep` (`ERROR` severity on `app/`, caught and fixed container running as `root`)
+  - **IaC Scan:** `Trivy config` on `terraform/` (`HIGH`/`CRITICAL`, `exit-code: 1`) with **SARIF** uploaded to the GitHub Security tab
+  - **Unit Tests & Dependencies:** `pytest` and `Trivy fs` on `app/` (`HIGH`/`CRITICAL`, `exit-code: 1`)
+- **CD (`cd.yml`, runs only on pushes to `main`; does not wait for `ci.yml`):**
+  - **Image Build & Scan:** Builds and pushes the image to ECR, then runs `Trivy image` (`HIGH`/`CRITICAL`, `ignore-unfixed: true`, `exit-code: 1`) to stop deployment on fixable findings
+  - **SBOM:** `CycloneDX` JSON generated and uploaded as a workflow artifact (`cyclonedx-sbom`)
+  - **Image Signing:** `Sigstore Cosign` keyless signing
+  - **Deploy:** Deploys to EC2 via AWS SSM and waits for the ALB `/health` check
+  - **DAST:** `OWASP ZAP` baseline scan against `/health` only (`fail_action: false`, never fails the build)
 
 ### Verify Signed Container Image (`cosign verify`)
 ```bash
 cosign verify \
-  --certificate-identity-regexp="https://github.com/rayyan-mustafa/3-Tier-app/.github/workflows/cd.yml@refs/heads/main" \
+  --certificate-identity-regexp="https://github.com/rayyan-mustafa/aws-terraform-devsecops-3tier/.github/workflows/cd.yml@refs/heads/main" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
   855750757811.dkr.ecr.us-east-1.amazonaws.com/3tier-app-dev-app:<IMAGE_TAG>
 ```
